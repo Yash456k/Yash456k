@@ -26,9 +26,9 @@ BODY = "#cdc9c6"
 TAU = math.tau
 sin, cos = math.sin, math.cos
 FONTS = font_faces(
-    ("Newsreader", "newsreader.woff2", 400, "normal"),
-    ("Newsreader", "newsreader-italic.woff2", 400, "italic"),
-    ("DM", "dmsans-400.woff2", 400, "normal"),
+    ("Newsreader", "stories/newsreader.woff2", 400, "normal"),
+    ("Newsreader", "stories/newsreader-italic.woff2", 400, "italic"),
+    ("DM", "stories/dmsans-400.woff2", 400, "normal"),
 )
 CSS = """
 text{font-family:DM,Arial,sans-serif}
@@ -130,6 +130,27 @@ def sparkles(w, h, n, seed):
     return "".join(chunks)
 
 
+def ridge_path(points):
+    """Encode the same smooth quadratic ridge with relative SVG shorthand."""
+    # When a segment ends midway between two controls, SVG's reflected
+    # control (t) is the next one. Use integer tenths for the controls so
+    # rounding errors cannot build up across a long series of reflections.
+    controls = [(round(x * 10), round(y * 10)) for x, y in points]
+    x, y = controls[0]
+    parts = [f"M-135 {num(y / 10)}H{num(x / 10)}t"]
+    # Endpoints are in twentieths of a pixel. The first t after H uses
+    # the current point as its control, matching the first sample.
+    prev_x, prev_y = 2 * x, 2 * y
+    for nx, ny in controls[1:]:
+        end_x, end_y = x + nx, y + ny
+        dx, dy = (end_x - prev_x) / 20, (end_y - prev_y) / 20
+        parts.append(f"{dx:g} {dy:g}")
+        x, y = nx, ny
+        prev_x, prev_y = end_x, end_y
+    parts.append(f"L1150 {num(y / 10)}V355H-135Z")
+    return " ".join(parts)
+
+
 def landscape(values, dates, small):
     # The upper contour envelopes the daily totals. The foreground contours
     # are an illustration of that skyline, not additional measurements.
@@ -179,13 +200,7 @@ def landscape(values, dates, small):
             )
             y = py + 180 + f * 78 - 180 * a * (1 - f) ** 2.55 + waves * f * (1 - f) * 3.2 * envelope
             out.append((z, y))
-        # Quadratic interpolation smooths the individual ridges.
-        d = f"M-135 {num(out[0][1])}L{num(out[0][0])} {num(out[0][1])}Q"
-        d += " ".join(
-            f"{num(x)},{num(y)} {num((x + x2) / 2)},{num((y + y2) / 2)}"
-            for (x, y), (x2, y2) in zip(out, out[1:])  # noqa: RUF007 - support Python 3.9
-        )
-        d += f" L1150 {num(out[-1][1])}V355H-135Z"
+        d = ridge_path(out)
         shade = f"#{34 - round(20 * f):02x}0a06"
         arts.append(f'<defs><path id="ridge{j}" d="{d}"/></defs>')
         arts.append(
