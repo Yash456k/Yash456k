@@ -218,6 +218,9 @@ def main() -> None:
     for theme, path in CARD_PATHS.items():
         path.write_text(render(days, today, theme))
 
+    # Build the README images from the same saved history, before staging assets.
+    subprocess.run([sys.executable, str(REPO / "scripts" / "showcase.py")], check=True)
+
     claude = sum(t.get("claude", 0) for t in days.values())
     codex = sum(t.get("codex", 0) for t in days.values())
     print(f"{len(days)} days: Claude Code {claude:,}, Codex {codex:,} tokens")
