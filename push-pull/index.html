@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#020305" />
+    <title>Push / Pull · Yash Khambhatta</title>
+    <meta
+      name="description"
+      content="One arrangement of 559 blocks spells three words. Turn it, trace the white block and see how the letters line up."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ffca2b' d='M1 9L16 1L31 9L16 17Z'/%3E%3Cpath fill='%232dd4bf' d='M1 10L15 18V31L1 23Z'/%3E%3Cpath fill='%233974ff' d='M17 18L31 10V23L17 31Z'/%3E%3C/svg%3E"
+    />
+    <style>
+      @font-face {
+        font-family: Screen;
+        src: url(../assets/fonts/dmsans-400.woff2) format("woff2");
+        font-weight: 400;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: Screen;
+        src: url(../assets/fonts/dmsans-600.woff2) format("woff2");
+        font-weight: 600;
+        font-display: swap;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #020305;
+        color: #f0f3f6;
+        color-scheme: dark;
+        font:
+          16px/1.45 Screen,
+          system-ui,
+          sans-serif;
+        display: grid;
+        min-height: 100vh;
+        min-height: 100svh;
+        place-items: center;
+      }
+      main {
+        width: min(1060px, 94vw);
+        padding: clamp(16px, 5vh, 56px) 0;
+      }
+      header,
+      footer,
+      nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      h1 {
+        font-size: clamp(16px, 2.4vw, 20px);
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        margin: 0;
+      }
+      h1 span {
+        color: #8794a2;
+        margin: 0 0.2em;
+      }
+      p,
+      footer {
+        margin: 0;
+        font-size: 14px;
+        color: #99a5b2;
+      }
+      .frame {
+        margin: 16px 0 15px;
+        position: relative;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: clamp(340px, min(62svh, 51vw), 570px);
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+        background: radial-gradient(circle, #262934 0.8px, transparent 1px)
+          center / 22px 22px;
+      }
+      canvas:active {
+        cursor: grabbing;
+      }
+      :focus-visible {
+        outline: 2px solid #61b4ff;
+        outline-offset: 3px;
+      }
+      nav {
+        justify-content: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      button {
+        background: #121418;
+        border: 1px solid #2a2d32;
+        color: #e7edf3;
+        border-radius: 9px;
+        font:
+          600 14px/1.4 Screen,
+          system-ui,
+          sans-serif;
+        min-height: 42px;
+        padding: 8px 18px;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: #67717c;
+      }
+      button[aria-pressed="true"] {
+        border-color: #78a9ff;
+        background: #0b1528;
+        color: white;
+      }
+      #play {
+        min-width: 84px;
+      }
+      footer {
+        margin-top: 30px;
+        border-top: 1px solid #22262b;
+        padding: 16px 0 0;
+        font-size: 13px;
+      }
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+      a:hover {
+        color: #fff;
+        text-decoration: underline;
+      }
+      .fallback {
+        display: block;
+        width: 100%;
+        height: 306px;
+      }
+      [hidden] {
+        display: none;
+      }
+      @media (max-width: 660px) {
+        main {
+          width: 93vw;
+        }
+        header {
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 4px;
+          padding: 0 6px;
+        }
+        p {
+          font-size: 13px;
+        }
+        .frame {
+          margin: 10px 0 12px;
+        }
+        canvas {
+          height: clamp(360px, calc(85vw + 118px), 560px);
+        }
+        button {
+          font-size: 13px;
+          padding: 8px clamp(6px, 2.1vw, 12px);
+          min-height: 44px;
+        }
+        nav {
+          gap: 6px;
+        }
+        #play {
+          min-width: 56px;
+        }
+        footer {
+          margin-top: 24px;
+          padding: 14px 6px 0;
+        }
+      }
+      @media (max-height: 540px) and (min-width: 661px) {
+        main {
+          padding-block: 12px;
+        }
+        canvas {
+          height: 278px;
+        }
+        .frame {
+          margin: 4px 0;
+        }
+        footer {
+          margin-top: 14px;
+          padding-top: 6px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>559 blocks <span>·</span> Follow the white one</h1>
+        <p id="hint">Drag in any direction or use the arrow keys</p>
+      </header>
+      <div class="frame">
+        <canvas
+          hidden
+          tabindex="0"
+          aria-label="Rotate one arrangement of cubes between PUSH, PULL and YASH"
+          aria-describedby="hint"
+        ></canvas>
+        <noscript
+          ><img
+            class="fallback"
+            src="../assets/push-pull.svg"
+            alt="The skyline reads PUSH, the processor reads PULL and the terminal reads YASH."
+        /></noscript>
+      </div>
+      <nav hidden aria-label="Camera controls">
+        <button data-view="0">Front</button>
+        <button data-view="1">Right</button>
+        <button data-view="2">Above</button>
+        <button data-view="3">Trace</button>
+        <button id="play">Play</button>
+      </nav>
+      <footer>
+        <a href="https://github.com/Yash456k">Yash Khambhatta</a>
+        <a
+          href="https://github.com/Yash456k/Yash456k/blob/main/scripts/profile_sculpture.py"
+          >How it’s made ↗</a
+        >
+      </footer>
+    </main>
+    <script type="module" src="./viewer.js"></script>
+  </body>
+</html>
