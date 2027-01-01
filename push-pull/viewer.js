@@ -1,5 +1,5 @@
 import model from "./model.js";
-const { blocks, size, colors, mark, stops, reveals } = model;
+const { blocks, size, colors, mark, stops, reveals, fade = 0.15 } = model;
 const canvas = document.querySelector("canvas");
 const ctx = canvas.getContext("2d");
 const toggle = document.querySelector("#play");
@@ -201,7 +201,7 @@ function play() {
       [t1, a1, b1] = stops[i];
     const t = ease((phase - t0) / (t1 - t0));
     const pair = reveals.find(([stop]) => stop === i - 1);
-    const alpha = pair ? clamp(Math.min(phase - t0, t1 - phase) / 0.32) : 0;
+    const alpha = pair ? clamp(Math.min(phase - t0, t1 - phase) / fade) : 0;
     // Skip re-drawing the static holds.
     if (
       i !== previous ||

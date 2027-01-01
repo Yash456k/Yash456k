@@ -1,10 +1,12 @@
-"""Rebuild the README animation and the interactive viewer data with Python 3.10+."""
+"""Rebuild the README GIFs, still and interactive viewer data (Python 3.10+, Pillow 11+)."""
 
 import json
-from collections import Counter, defaultdict
-from itertools import pairwise, product
+from collections import Counter
+from itertools import combinations, pairwise, product
 from math import cos, hypot, radians, sin
 from pathlib import Path
+
+from PIL import Image, ImageColor, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "assets" / "push-pull.svg"
@@ -91,22 +93,26 @@ def silhouette(text):
 WORDS = ("PUSH", "PULL", "YASH")
 COLORS = ("#2dd4bf", "#3974ff", "#ffca2b")
 MARK = (24, 18, 2)
+# One common camera path for both the GIF and the interactive page.
+# The opening hold is split across the loop boundary, so the very first
+# turn happens immediately while PUSH has as much reading time as PULL.
 STOPS = [
     (0, 0, 0),
-    (2.65, 0, 0),
-    (4.25, 41, 23),
-    (6.25, 41, 23),
-    (7.85, 90, 0),
-    (10.45, 90, 0),
-    (12.10, 52, 40),
-    (14.1, 52, 40),
-    (15.9, 0, 90),
-    (18.5, 0, 90),
-    (20.1, 12, 43),
-    (22.1, 12, 43),
-    (23.7, 0, 0),
-    (24, 0, 0),
+    (0.09, 0, 0),
+    (1.23, 41, 23),
+    (1.92, 41, 23),
+    (3.06, 90, 0),
+    (3.69, 90, 0),
+    (4.83, 52, 40),
+    (5.52, 52, 40),
+    (6.78, 0, 90),
+    (7.41, 0, 90),
+    (8.55, 12, 43),
+    (9.24, 12, 43),
+    (10.38, 0, 0),
+    (10.92, 0, 0),
 ]
+FADE_SECONDS = 0.15
 # Side views are attached to a stationary camera only.
 REVEALS = ((2, 0, 1), (6, 1, 2), (10, 2, 0))
 
@@ -182,20 +188,6 @@ def sculpture():
     return sorted(keep, key=lambda p: (p[0] - p[1] - p[2], p))
 
 
-def poses():
-    yield STOPS[0]
-    for (t0, a0, b0), (t1, a1, b1) in pairwise(STOPS):
-        if (a0, b0) == (a1, b1):
-            yield t1, a1, b1
-            continue
-        for i in range(1, 14):
-            t = i / 13
-            blend = t * t * (3 - 2 * t)
-            yaw = a0 + (a1 - a0) * blend
-            pitch = b0 + (b1 - b0) * blend
-            yield t0 + (t1 - t0) * t, yaw, pitch
-
-
 def basis(a, b):
     s, c = sin(radians(a)), cos(radians(a))
     u, v = sin(radians(b)), cos(radians(b))
@@ -203,123 +195,10 @@ def basis(a, b):
     return (zoom * c, zoom * s * u), (0, zoom * v), (zoom * s, -zoom * c * u)
 
 
-def num(n):
-    return f"{n:.5f}".rstrip("0").rstrip(".") if abs(n) > 0.000005 else "0"
-
-
-# In these coordinates the eye always lies toward increasing x, y and z.
-# The three keys are the side, top and front of the cube respectively.
-FACE_COLOR = (COLORS[1], COLORS[2], COLORS[0])
-
-
-def exposed(blocks):
-    """Emit just the surfaces that can face the camera throughout the loop."""
-    last = N - 1
-    cells = {(x, last - y, last - z) for x, y, z in blocks}
-    for cell in sorted(cells):
-        for axis in range(3):
-            adjacent = list(cell)
-            adjacent[axis] += 1
-            if tuple(adjacent) not in cells:
-                yield cell, axis
-
-
-def behind(face, other):
-    """Can a ray in the viewing octant hit face and then other on its way out?"""
-    p, normal = face
-    q, _ = other
-    # Unit squares occupy the high boundary of each cell on their normal axis.
-    # Touching edges do not occlude one another. Each dependency strictly
-    # increases the sum of the three integer cell coordinates, so no cycles.
-    return q[normal] > p[normal] and q[0] >= p[0] and q[1] >= p[1] and q[2] >= p[2]
-
-
-def plane_batches(blocks):
-    """Partition surfaces by draw order before merging coplanar runs."""
-    faces = list(exposed(blocks))
-    deps = [{i for i, f in enumerate(faces) if behind(f, g)} for g in faces]
-    todo = set(range(len(faces)))
-    while todo:
-        ready = defaultdict(list)
-        for i in sorted(todo):
-            if deps[i].isdisjoint(todo):
-                point, axis = faces[i]
-                ready[axis, point[axis]].append(i)
-        plane = max(ready, key=lambda key: (len(ready[key]), -key[1], -key[0]))
-        indices = ready[plane]
-        todo.difference_update(indices)
-        # Separate the white marker so it keeps its original material.
-        by_color = defaultdict(set)
-        for i in indices:
-            (x, y, z), axis = faces[i]
-            p = x, N - 1 - y, N - 1 - z
-            color = "#fff" if p == MARK else FACE_COLOR[axis]
-            _, u, v = rays(p)[(1, 2, 0)[axis]]
-            by_color[color].add((u, v))
-        for color, pixels in by_color.items():
-            yield plane, color, pixels
-
-
-def rectangles(pixels):
-    """Pack adjacent squares. A small overlap prevents antialiasing seams."""
-    todo = set(pixels)
-    parts = []
-    while todo:
-        u, v = min(todo)
-        w = h = 1
-        while (u + w, v) in todo:
-            w += 1
-        while all((u + t, v + h) in todo for t in range(w)):
-            h += 1
-        todo.difference_update(product(range(u, u + w), range(v, v + h)))
-        left = u * 10 - N * 5 - 0.2
-        top = v * 10 - N * 5 - 0.2
-        width = w * 10 + 0.4
-        height = h * 10 + 0.4
-        parts.append(f"M{left:g} {top:g}h{width:g}v{height:g}h-{width:g}Z")
-    return "".join(parts)
-
-
-def plane_matrix(plane, axes):
-    """A fixed transform for every surface on this plane at a camera keyframe."""
-    axis, layer = plane
-    x, y, z = axes
-    h, v, normal = [
-        (z, y, x),
-        (x, tuple(-r for r in z), tuple(-r for r in y)),
-        (x, y, tuple(-r for r in z)),
-    ][axis]
-    depth = 10 * (layer + 1 - N / 2)
-    return (*h, *v, *(depth * r for r in normal))
-
-
 def marker(axes):
     return tuple(
         sum((v - N // 2) * 10 * axis[k] for v, axis in zip(MARK, axes)) for k in (0, 1)
     )
-
-
-def animations(planes):
-    # Bake camera math at build time. All paths at the same depth and
-    # orientation share a timeline. No per-block CSS variables or SVG clones.
-    frames = [
-        (num(round(sec * 100 / STOPS[-1][0], 3)), basis(a, b)) for sec, a, b in poses()
-    ]
-    for plane, name in [*planes.items(), (None, "halo")]:
-        yield f".{name}{{animation:{name} {STOPS[-1][0]}s linear infinite}}"
-        yield "@keyframes " + name + "{"
-        for pct, axes in frames:
-            if plane is None:
-                x, y = marker(axes)
-                transform = f"translate({x:.1f}px,{y:.1f}px)"
-            else:
-                coeffs = ",".join(
-                    num(round(v, 4 if i < 4 else 2))
-                    for i, v in enumerate(plane_matrix(plane, axes))
-                )
-                transform = f"matrix({coeffs})"
-            yield f"{pct}%{{transform:{transform}}}"
-        yield "}"
 
 
 def outline(face, scale):
@@ -348,85 +227,8 @@ def diagrams(blocks):
         yield f'<g id="view{i}"><path fill="{color}" d="{outline(pixels, 4)}"/><rect x="{4 * u - 57}" y="{4 * v - 57}" width="10" height="10" rx="1" fill="#060911"/><rect x="{4 * u - 55}" y="{4 * v - 55}" width="6" height="6" fill="white"/></g>'
 
 
-def reveal_css():
-    for idx, _, _ in REVEALS:
-        start = STOPS[idx][0]
-        end = STOPS[idx + 1][0]
-        yield f".reveal{idx}{{animation:show{idx} {STOPS[-1][0]}s linear infinite}}"
-        yield f"@keyframes show{idx}{{"
-        for sec, op in [
-            (0, 0),
-            (start, 0),
-            (start + 0.32, 1),
-            (end - 0.32, 1),
-            (end, 0),
-            (STOPS[-1][0], 0),
-        ]:
-            yield f"{num(sec * 100 / STOPS[-1][0])}%{{opacity:{op}}}"
-        yield "}"
-
-
-def guides():
-    for idx, left, right in REVEALS:
-        _, a, b = STOPS[idx]
-        px, py = marker(basis(a, b))
-        yield f'<g class="reveal{idx}" opacity="0">'
-        for side, face in [(-1, left), (1, right)]:
-            x = side * 226
-            _, u, v = rays(MARK)[face]
-            ax, ay = x + (u - 13) * 4, (v - 13) * 4
-            length = hypot(px - ax, py - ay)
-            dx, dy = (px - ax) / length, (py - ay) / length
-            d = f"M{ax + 4 * dx:.1f} {ay + 4 * dy:.1f}L{px - 11 * dx:.1f} {py - 11 * dy:.1f}"
-            yield f'<use href="#view{face}" x="{x}"/>'
-            yield f'<path d="{d}" fill="none" stroke="#010305" opacity=".8" stroke-width="2.7"/>'
-            yield f'<path d="{d}" fill="none" stroke="#fff" opacity=".8" stroke-width="1.15" stroke-dasharray="2 3"/>'
-        yield f'<circle cx="{px:.1f}" cy="{py:.1f}" r="11" stroke="white" fill="none" opacity=".75"/>'
-        yield "</g>"
-
-
-def render(blocks):
-    batches = list(plane_batches(blocks))
-    planes = {key: f"p{key[0]}_{key[1]}" for key in sorted({p for p, _, _ in batches})}
-    out = [
-        """<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" role="img">
-<title>PUSH / PULL · Yash Khambhatta</title>
-<desc>The same blocks seen from the front, right and above. Follow the white block through PUSH, PULL and YASH.</desc>
-<defs>
-<pattern id="stars" width="21" height="21" patternUnits="userSpaceOnUse"><circle cx="10.5" cy="10.5" r=".7" fill="#30333c"/></pattern>
-<radialGradient id="glow"><stop stop-color="#fff" stop-opacity=".64"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
-""",
-        *diagrams(blocks),
-        """</defs>
-<style>
-@media(max-width:579px){.guides{display:none}}
-.art{display:none}
-@media (prefers-reduced-motion:no-preference){
-.art{display:inline}
-.still{display:none}""",
-        *animations(planes),
-        *reveal_css(),
-        """ }
-</style>
-<rect width="100%" height="100%" rx="9" fill="#020305"/>
-<rect width="100%" height="100%" rx="9" fill="url(#stars)" opacity=".72"/>
-<svg width="100%" height="100%" viewBox="-153 -153 306 306" overflow="visible">""",
-    ]
-    out.append(
-        '<g class="still"><use href="#view0" transform="scale(2.5)"/><g class="guides"><use href="#view2" x="-226"/><use href="#view1" x="226"/></g></g>'
-    )
-    out.append('<g class="art">')
-    for plane, color, pixels in batches:
-        out.append(
-            f'<path class="{planes[plane]}" fill="{color}" d="{rectangles(pixels)}"/>'
-        )
-    out.append('<circle class="halo" r="15" fill="url(#glow)"/>')
-    out.extend(['<g class="guides">', *guides(), "</g></g></svg></svg>"])
-    return "\n".join(out) + "\n"
-
-
 def viewer_data(blocks):
-    # Base-27 indices preserve the same drawing order as the SVG.
+    # Base-27 indices preserve the same drawing order as the GIF.
     def encode(p):
         x, y, z = p
         return x + N * y + N * N * z
@@ -438,6 +240,7 @@ def viewer_data(blocks):
         "colors": COLORS,
         "stops": STOPS,
         "reveals": REVEALS,
+        "fade": FADE_SECONDS,
     }
     return (
         "// Generated by scripts/profile_sculpture.py\nexport default "
@@ -446,8 +249,207 @@ def viewer_data(blocks):
     )
 
 
+WIDTH = 846
+COMPACT_WIDTH = 356
+STEP_MS = 30
+AA = 3
+HEIGHT = 306
+BG = "#020305"
+
+
+def render_still(blocks):
+    return "\n".join(
+        [
+            '<svg xmlns="http://www.w3.org/2000/svg" width="846" height="306" viewBox="-423 -153 846 306" role="img">',
+            "<title>Three views of the same 559 blocks</title>",
+            "<defs>",
+            *diagrams(blocks),
+            "</defs>",
+            '<rect x="-423" y="-153" width="846" height="306" rx="9" fill="#020305"/>',
+            '<use href="#view2" x="-246"/>',
+            '<use href="#view0" transform="scale(2.5)"/>',
+            '<use href="#view1" x="246"/>',
+            "</svg>",
+            "",
+        ]
+    )
+
+
+def frames():
+    """Three centiseconds per frame while moving. Store each stationary pose just once."""
+    for i, ((t0, a0, b0), (t1, a1, b1)) in enumerate(pairwise(STOPS)):
+        steps = round((t1 - t0) * 1000 / STEP_MS)
+        assert abs(steps * STEP_MS - (t1 - t0) * 1000) < 1e-6
+        reveal = next((r for r in REVEALS if r[0] == i), None)
+        if (a0, b0) == (a1, b1) and not reveal:
+            yield a0, b0, None, steps * STEP_MS
+            continue
+        for n in range(steps):
+            t = n / steps
+            t = t * t * (3 - 2 * t)
+            guides = None
+            if reveal:
+                alpha = min(1, min(n, steps - n) * STEP_MS / (FADE_SECONDS * 1000))
+                if alpha:
+                    guides = (*reveal[1:], alpha)
+            yield a0 + (a1 - a0) * t, b0 + (b1 - b0) * t, guides, STEP_MS
+
+
+def blend(a, b, t):
+    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def palette():
+    # A shared palette prevents flicker and avoids dithering in the 3D edges.
+    colors = [
+        ImageColor.getrgb(c) for c in (BG, *COLORS, "#ffffff", "#22252d", "#c3c4c6")
+    ]
+    for a, b in combinations(colors[:5], 2):
+        levels = 9 if b == (255, 255, 255) else 5
+        colors.extend(blend(a, b, t / levels) for t in range(1, levels))
+    image = Image.new("P", (1, 1))
+    image.putpalette([v for rgb in colors for v in rgb])
+    return image
+
+
+def background(width):
+    img = Image.new("RGB", (width, HEIGHT), BG)
+    pen = ImageDraw.Draw(img)
+    for x in range(width // 2 % 21, width, 21):
+        for y in range(HEIGHT // 2 % 21, HEIGHT, 21):
+            pen.point((x, y), fill="#22252d")
+    return img
+
+
+def surface(blocks):
+    # Back-to-front order is constant in our camera octant. Omit internal faces.
+    cells = set(blocks)
+    return [
+        ((x - 13, y - 13, z - 13), face, "#fff" if (x, y, z) == MARK else COLORS[face])
+        for x, y, z in blocks
+        for face, neighbor in enumerate(((x, y, z - 1), (x + 1, y, z), (x, y - 1, z)))
+        if neighbor not in cells
+    ]
+
+
+def draw_blocks(img, faces, axes):
+    # Supersample just the moving center of the image.
+    side = HEIGHT * AA
+    crop = img.crop(((img.width - HEIGHT) // 2, 0, (img.width + HEIGHT) // 2, HEIGHT))
+    plane = crop.resize((side, side), Image.Resampling.NEAREST)
+    pen = ImageDraw.Draw(plane)
+    x, y, z = axes
+    polys = []
+    for h, v, n, d in ((x, y, z, -1), (z, y, x, 1), (x, z, y, -1)):
+        polys.append(
+            [
+                (
+                    5 * AA * (i * h[0] + j * v[0] + d * n[0]),
+                    5 * AA * (i * h[1] + j * v[1] + d * n[1]),
+                )
+                for i, j in [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+            ]
+            if abs(h[0] * v[1] - h[1] * v[0]) > 0.00001
+            else []
+        )
+    for (i, j, k), face, color in faces:
+        if not polys[face]:
+            continue
+        cx = side / 2 + 10 * AA * (i * x[0] + k * z[0])
+        cy = side / 2 + 10 * AA * (i * x[1] + j * y[1] + k * z[1])
+        pen.polygon(
+            [(round(cx + a), round(cy + b)) for a, b in polys[face]], fill=color
+        )
+    mx, my = marker(axes)
+    halo = ImageDraw.Draw(plane, "RGBA")
+    a, b = side / 2 + mx * AA, side / 2 + my * AA
+    for radius in range(15, 4, -1):
+        halo.ellipse(
+            (a - radius * AA, b - radius * AA, a + radius * AA, b + radius * AA),
+            fill=(255, 255, 255, 4 + 2 * (15 - radius)),
+        )
+    img.paste(
+        plane.resize((HEIGHT, HEIGHT), Image.Resampling.BOX),
+        ((img.width - HEIGHT) // 2, 0),
+    )
+
+
+def draw_guides(img, axes, views, left, right, alpha):
+    mx, my = marker(axes)
+    mx += img.width / 2
+    my += HEIGHT / 2
+    layer = img.copy()
+    pen = ImageDraw.Draw(layer)
+    for direction, i in ((-1, left), (1, right)):
+        x = img.width // 2 + direction * 226
+        y = HEIGHT // 2
+        for col, row in views[i]:
+            a, b = x + 4 * (col - 13), y + 4 * (row - 13)
+            pen.rectangle((a - 2, b - 2, a + 1, b + 1), fill=COLORS[i])
+        _, col, row = rays(MARK)[i]
+        a, b = x + 4 * (col - 13), y + 4 * (row - 13)
+        pen.rectangle((a - 5, b - 5, a + 4, b + 4), fill=BG)
+        d = hypot(mx - a, my - b)
+        dx, dy = (mx - a) / d, (my - b) / d
+        pen.line((a, b, mx - 11 * dx, my - 11 * dy), fill=BG, width=3)
+        for t in range(5, int(d) - 11, 5):
+            pen.line(
+                (a + t * dx, b + t * dy, a + (t + 2) * dx, b + (t + 2) * dy),
+                fill="#c3c4c6",
+            )
+        pen.rectangle((a - 3, b - 3, a + 2, b + 2), fill="white")
+    pen.ellipse((mx - 11, my - 11, mx + 11, my + 11), outline="#c3c4c6")
+    return Image.blend(img, layer, alpha)
+
+
+def gifs(blocks):
+    base = background(WIDTH)
+    margin = (WIDTH - COMPACT_WIDTH) // 2
+    views = [{rays(p)[i][1:] for p in blocks} for i in range(3)]
+    pal = palette()
+    faces = surface(blocks)
+    images = {"push-pull": [], "push-pull-small": []}
+    durations = []
+    for yaw, pitch, guide, ms in frames():
+        axes = basis(yaw, pitch)
+        img = base.copy()
+        draw_blocks(img, faces, axes)
+        small = img.crop((margin, 0, margin + COMPACT_WIDTH, HEIGHT))
+        if guide:
+            img = draw_guides(img, axes, views, *guide)
+        images["push-pull"].append(img.quantize(palette=pal, dither=Image.Dither.NONE))
+        images["push-pull-small"].append(
+            small.quantize(palette=pal, dither=Image.Dither.NONE)
+        )
+        durations.append(ms)
+    # The four corners never move. Keep them transparent on both GitHub themes.
+    palette_rgb = pal.getpalette()
+    transparent = len(palette_rgb) // 3
+    for name, frameset in images.items():
+        w, h = frameset[0].size
+        corners = Image.new("1", (w, h), 1)
+        ImageDraw.Draw(corners).rounded_rectangle(
+            (0, 0, w - 1, h - 1), radius=9, fill=0
+        )
+        for frame in frameset:
+            frame.putpalette(palette_rgb + [0, 0, 0])
+            frame.paste(transparent, mask=corners)
+        dest = OUTPUT.with_name(name + ".gif")
+        frameset[0].save(
+            dest,
+            save_all=True,
+            append_images=frameset[1:],
+            duration=durations,
+            loop=0,
+            disposal=1,
+            optimize=True,
+            transparency=transparent,
+        )
+        print(dest, dest.stat().st_size)
+
+
 if __name__ == "__main__":
     cells = sculpture()
-    OUTPUT.write_text(render(cells))
+    OUTPUT.write_text(render_still(cells))
     DATA.write_text(viewer_data(cells))
-    print(len(cells), "fixed blocks")
+    gifs(cells)
