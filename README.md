@@ -9,7 +9,7 @@ I’ve contributed fixes to [pytest](https://github.com/pytest-dev/pytest/pull/1
 [Portfolio](https://www.yash456k.com) · [Hugging Face](https://huggingface.co/yash456k) · [LinkedIn](https://www.linkedin.com/in/yash-khambhatta/) · [Email](mailto:yashkhambhattak@gmail.com)
 
 <picture>
-  <img src="https://raw.githubusercontent.com/Yash456k/Yash456k/refs/heads/main/assets/push-pull.svg?v=559" width="100%" height="306" alt="The same 559 blocks spell PUSH, PULL and YASH from three angles. A white block marks the same spot in each projection.">
+  <img src="https://raw.githubusercontent.com/Yash456k/Yash456k/refs/heads/main/assets/push-pull.svg?v=559-2" width="100%" height="306" alt="The same 559 blocks spell PUSH, PULL and YASH from three angles. A white block marks the same spot in each projection.">
 </picture>
 
 <sub>559 blocks, three angles. Follow the white one. &nbsp;·&nbsp; <a href="https://yash456k.github.io/Yash456k/push-pull/">Rotate it yourself ↗</a></sub>

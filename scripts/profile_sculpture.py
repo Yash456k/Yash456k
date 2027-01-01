@@ -1,7 +1,7 @@
 """Rebuild the README animation and the interactive viewer data with Python 3.10+."""
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from itertools import pairwise, product
 from math import cos, hypot, radians, sin
 from pathlib import Path
@@ -207,34 +207,118 @@ def num(n):
     return f"{n:.5f}".rstrip("0").rstrip(".") if abs(n) > 0.000005 else "0"
 
 
-def animations():
-    tracks = {name: [] for name in ("orbit", "city", "chip", "prompt")}
-    for sec, a, b in poses():
-        x, y, z = basis(a, b)
-        pct = num(sec * 100 / STOPS[-1][0]) + "%"
+# In these coordinates the eye always lies toward increasing x, y and z.
+# The three keys are the side, top and front of the cube respectively.
+FACE_COLOR = (COLORS[1], COLORS[2], COLORS[0])
 
-        def shift(k, vectors=(x, y, z)):
-            parts = [
-                f"var(--{axis})*{num(vec[k])}"
-                for axis, vec in zip("xyz", vectors)
-                if vec[k]
-            ]
-            return "calc(" + " + ".join(parts) + ")"
 
-        tracks["orbit"].append(
-            pct + "{transform:translate(" + shift(0) + "," + shift(1) + ")}"
-        )
-        for name, h, v, n, sign in [
-            ("city", x, y, z, -1),
-            ("chip", z, y, x, 1),
-            ("prompt", x, z, y, -1),
-        ]:
-            coords = ",".join(map(num, (*h, *v, 5 * sign * n[0], 5 * sign * n[1])))
-            tracks[name].append(pct + "{transform:matrix(" + coords + ")}")
-    for name, lines in tracks.items():
+def exposed(blocks):
+    """Emit just the surfaces that can face the camera throughout the loop."""
+    last = N - 1
+    cells = {(x, last - y, last - z) for x, y, z in blocks}
+    for cell in sorted(cells):
+        for axis in range(3):
+            adjacent = list(cell)
+            adjacent[axis] += 1
+            if tuple(adjacent) not in cells:
+                yield cell, axis
+
+
+def behind(face, other):
+    """Can a ray in the viewing octant hit face and then other on its way out?"""
+    p, normal = face
+    q, _ = other
+    # Unit squares occupy the high boundary of each cell on their normal axis.
+    # Touching edges do not occlude one another. Each dependency strictly
+    # increases the sum of the three integer cell coordinates, so no cycles.
+    return q[normal] > p[normal] and q[0] >= p[0] and q[1] >= p[1] and q[2] >= p[2]
+
+
+def plane_batches(blocks):
+    """Partition surfaces by draw order before merging coplanar runs."""
+    faces = list(exposed(blocks))
+    deps = [{i for i, f in enumerate(faces) if behind(f, g)} for g in faces]
+    todo = set(range(len(faces)))
+    while todo:
+        ready = defaultdict(list)
+        for i in sorted(todo):
+            if deps[i].isdisjoint(todo):
+                point, axis = faces[i]
+                ready[axis, point[axis]].append(i)
+        plane = max(ready, key=lambda key: (len(ready[key]), -key[1], -key[0]))
+        indices = ready[plane]
+        todo.difference_update(indices)
+        # Separate the white marker so it keeps its original material.
+        by_color = defaultdict(set)
+        for i in indices:
+            (x, y, z), axis = faces[i]
+            p = x, N - 1 - y, N - 1 - z
+            color = "#fff" if p == MARK else FACE_COLOR[axis]
+            _, u, v = rays(p)[(1, 2, 0)[axis]]
+            by_color[color].add((u, v))
+        for color, pixels in by_color.items():
+            yield plane, color, pixels
+
+
+def rectangles(pixels):
+    """Pack adjacent squares. A small overlap prevents antialiasing seams."""
+    todo = set(pixels)
+    parts = []
+    while todo:
+        u, v = min(todo)
+        w = h = 1
+        while (u + w, v) in todo:
+            w += 1
+        while all((u + t, v + h) in todo for t in range(w)):
+            h += 1
+        todo.difference_update(product(range(u, u + w), range(v, v + h)))
+        left = u * 10 - N * 5 - 0.2
+        top = v * 10 - N * 5 - 0.2
+        width = w * 10 + 0.4
+        height = h * 10 + 0.4
+        parts.append(f"M{left:g} {top:g}h{width:g}v{height:g}h-{width:g}Z")
+    return "".join(parts)
+
+
+def plane_matrix(plane, axes):
+    """A fixed transform for every surface on this plane at a camera keyframe."""
+    axis, layer = plane
+    x, y, z = axes
+    h, v, normal = [
+        (z, y, x),
+        (x, tuple(-r for r in z), tuple(-r for r in y)),
+        (x, y, tuple(-r for r in z)),
+    ][axis]
+    depth = 10 * (layer + 1 - N / 2)
+    return (*h, *v, *(depth * r for r in normal))
+
+
+def marker(axes):
+    return tuple(
+        sum((v - N // 2) * 10 * axis[k] for v, axis in zip(MARK, axes)) for k in (0, 1)
+    )
+
+
+def animations(planes):
+    # Bake camera math at build time. All paths at the same depth and
+    # orientation share a timeline. No per-block CSS variables or SVG clones.
+    frames = [
+        (num(round(sec * 100 / STOPS[-1][0], 3)), basis(a, b)) for sec, a, b in poses()
+    ]
+    for plane, name in [*planes.items(), (None, "halo")]:
         yield f".{name}{{animation:{name} {STOPS[-1][0]}s linear infinite}}"
         yield "@keyframes " + name + "{"
-        yield from lines
+        for pct, axes in frames:
+            if plane is None:
+                x, y = marker(axes)
+                transform = f"translate({x:.1f}px,{y:.1f}px)"
+            else:
+                coeffs = ",".join(
+                    num(round(v, 4 if i < 4 else 2))
+                    for i, v in enumerate(plane_matrix(plane, axes))
+                )
+                transform = f"matrix({coeffs})"
+            yield f"{pct}%{{transform:{transform}}}"
         yield "}"
 
 
@@ -285,10 +369,7 @@ def reveal_css():
 def guides():
     for idx, left, right in REVEALS:
         _, a, b = STOPS[idx]
-        px, py = [
-            sum((v - 13) * 10 * axis[k] for v, axis in zip(MARK, basis(a, b)))
-            for k in (0, 1)
-        ]
+        px, py = marker(basis(a, b))
         yield f'<g class="reveal{idx}" opacity="0">'
         for side, face in [(-1, left), (1, right)]:
             x = side * 226
@@ -305,6 +386,8 @@ def guides():
 
 
 def render(blocks):
+    batches = list(plane_batches(blocks))
+    planes = {key: f"p{key[0]}_{key[1]}" for key in sorted({p for p, _, _ in batches})}
     out = [
         """<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" role="img">
 <title>PUSH / PULL · Yash Khambhatta</title>
@@ -312,17 +395,6 @@ def render(blocks):
 <defs>
 <pattern id="stars" width="21" height="21" patternUnits="userSpaceOnUse"><circle cx="10.5" cy="10.5" r=".7" fill="#30333c"/></pattern>
 <radialGradient id="glow"><stop stop-color="#fff" stop-opacity=".64"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
-<g id="unit">
-<path stroke="#2dd4bf" stroke-width=".27" class="city" d="M-5.06-5.06h10.12v10.12h-10.12z" fill="#2dd4bf"/>
-<path stroke="#3974ff" stroke-width=".27" class="chip" d="M-5.06-5.06h10.12v10.12h-10.12z" fill="#3974ff"/>
-<path stroke="#ffca2b" stroke-width=".27" class="prompt" d="M-5.06-5.06h10.12v10.12h-10.12z" fill="#ffca2b"/>
-</g>
-<g id="mark">
-<circle r="15" fill="url(#glow)"/>
-<path stroke="#2dd4bf" stroke-width=".27" class="city" d="M-5.06-5.06h10.12v10.12h-10.12z" fill="#fff"/>
-<path stroke="#3974ff" stroke-width=".27" class="chip" d="M-5.06-5.06h10.12v10.12h-10.12z" fill="#edeffd"/>
-<path stroke="#ffca2b" stroke-width=".27" class="prompt" d="M-5.06-5.06h10.12v10.12h-10.12z" fill="#fff"/>
-</g>
 """,
         *diagrams(blocks),
         """</defs>
@@ -332,7 +404,7 @@ def render(blocks):
 @media (prefers-reduced-motion:no-preference){
 .art{display:inline}
 .still{display:none}""",
-        *animations(),
+        *animations(planes),
         *reveal_css(),
         """ }
 </style>
@@ -344,12 +416,11 @@ def render(blocks):
         '<g class="still"><use href="#view0" transform="scale(2.5)"/><g class="guides"><use href="#view2" x="-226"/><use href="#view1" x="226"/></g></g>'
     )
     out.append('<g class="art">')
-    for p in blocks:
-        x, y, z = ((i - 13) * 10 for i in p)
-        block = "mark" if p == MARK else "unit"
+    for plane, color, pixels in batches:
         out.append(
-            f'<use class="orbit" href="#{block}" style="--x:{x}px;--y:{y}px;--z:{z}px"/>'
+            f'<path class="{planes[plane]}" fill="{color}" d="{rectangles(pixels)}"/>'
         )
+    out.append('<circle class="halo" r="15" fill="url(#glow)"/>')
     out.extend(['<g class="guides">', *guides(), "</g></g></svg></svg>"])
     return "\n".join(out) + "\n"
 
