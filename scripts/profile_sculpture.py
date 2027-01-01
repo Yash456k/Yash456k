@@ -1,5 +1,6 @@
 """Generate three views of one profile sculpture. Run with Python 3.10+."""
 
+from math import hypot
 from pathlib import Path
 
 README = Path(__file__).resolve().parents[1] / "README.md"
@@ -133,18 +134,49 @@ def facets(cells):
                         corners.append(p)
                     if sign < 0:
                         corners.reverse()
-                    for side in (1, 2):
-                        yield normal, (corners[0], corners[side], corners[side + 1])
+                    # A flat blue face catches a white highlight just when
+                    # the word comes into focus. Inset the middle of the stroke
+                    # without moving any of its four boundary edges.
+                    if (axis, sign, plane) in {(0, 1, N), (1, -1, 0), (2, 1, N)}:
+                        r = min(w, h) / 2
+                        inset = min(0.68, r * 0.65)
+                        ridge = []
+                        for p in corners:
+                            u = p.copy()
+                            u[a] += r if p[a] == i else -r
+                            u[b] += r if p[b] == j else -r
+                            u[axis] -= inset * sign
+                            ridge.append(u)
+                        for k in range(4):
+                            yield corners[k - 1], corners[k], ridge[k]
+                            if ridge[k] != ridge[k - 1]:
+                                yield corners[k - 1], ridge[k], ridge[k - 1]
+                    else:
+                        for side in (1, 2):
+                            yield corners[0], corners[side], corners[side + 1]
+
+
+def unit_normal(p, q, r):
+    a, b, c = (v - u for u, v in zip(p, q))
+    x, y, z = (v - u for u, v in zip(p, r))
+    n = (b * z - c * y, c * x - a * z, a * y - b * x)
+    length = hypot(*n)
+    assert length > 0
+    return tuple(v / length for v in n)
 
 
 def stl():
-    lines = ["solid cargo"]
-    for normal, triangle in facets(voxels()):
-        lines.append("facet normal {} {} {}".format(*normal))
+    lines = ["solid sculpture"]
+    for triangle in facets(voxels()):
+        lines.append(
+            "facet normal {:.5g} {:.5g} {:.5g}".format(*unit_normal(*triangle))
+        )
         lines.append("outer loop")
-        lines.extend("vertex {} {} {}".format(*(2 * i for i in v)) for v in triangle)
+        lines.extend(
+            "vertex {:g} {:g} {:g}".format(*(2 * i for i in v)) for v in triangle
+        )
         lines.extend(["endloop", "endfacet"])
-    return "\n".join(lines + ["endsolid cargo"])
+    return "\n".join(lines + ["endsolid sculpture"])
 
 
 def section():
