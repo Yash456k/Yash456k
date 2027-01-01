@@ -1,11 +1,10 @@
-"""Generate three views of one profile sculpture. Run with Python 3.10+."""
+"""Rebuild the self-contained GitHub profile animation with Python 3.10+."""
 
-from math import hypot
+from itertools import pairwise
+from math import cos, radians, sin
 from pathlib import Path
 
-README = Path(__file__).resolve().parents[1] / "README.md"
-START = "<!-- sculpture:start -->"
-END = "<!-- sculpture:end -->"
+OUTPUT = Path(__file__).resolve().parents[1] / "assets" / "push-pull.svg"
 
 # Five pixels per letter. Each integer encodes one row, left to right.
 FONT = {
@@ -30,8 +29,7 @@ def silhouette(text):
     def rect(l, t, w=1, h=1):
         dots.update((x, y) for x in range(l, l + w) for y in range(t, t + h))
 
-    # An unbroken frame guarantees a witness in the other two silhouettes
-    # for every filled pixel, even if the three drawings are unrelated.
+    # The outermost pixels form the shared edges of the cube.
     for i in [0, N - 1]:
         rect(0, i, N)
         rect(i, 0, 1, N)
@@ -84,123 +82,148 @@ def silhouette(text):
     return dots
 
 
-def voxels():
-    front, right, top = (silhouette(w) for w in ("PUSH", "PULL", "YASH"))
-    n = N - 1
-    cells = {
-        (x, y, z)
-        for x in range(N)
-        for y in range(N)
-        for z in range(N)
-        if (x, n - z) in front and (y, n - z) in right and (x, n - y) in top
+# Seconds, yaw and pitch. Stop at each face long enough to read it. The
+# three-quarter view between PULL and YASH shows how the faces fit together.
+STOPS = [
+    (0, 0, 0),
+    (2.8, 0, 0),
+    (4.6, 90, 0),
+    (7.4, 90, 0),
+    (8.9, 40, 30),
+    (10.4, 40, 30),
+    (12.2, 0, 90),
+    (15.0, 0, 90),
+    (16.8, 0, 0),
+    (17.5, 0, 0),
+]
+FACES = {"PUSH": "#2dd4bf", "PULL": "#3974ff", "YASH": "#ffca2b"}
+
+
+def project(yaw, pitch):
+    """Orthographic basis in screen space, centered on the cube."""
+    a, b = radians(yaw), radians(pitch)
+    s, c, u, v = sin(a), cos(a), sin(b), cos(b)
+    # Ease back when the cube tilts, keeping the outer vertices in frame.
+    zoom = min(1, 1.04 / max(c + s, v + u * (c + s)))
+    x = (zoom * c, zoom * u * s)
+    y = (0, zoom * v)
+    z = (-zoom * s, zoom * u * c)
+    # Each face has two tangent vectors and one offset along its normal.
+    return {
+        "PUSH": (x, y, z),
+        "PULL": ((-z[0], -z[1]), y, x),
+        "YASH": (x, z, (-y[0], -y[1])),
     }
-    # At shared edges the three frames provide the same witness. Keep the
-    # camera-facing shell and clear everything behind it. This prevents far
-    # copies of the letters bleeding through under perspective projection.
-    cells = {p for p in cells if p[1] == 0 or p[0] == n or p[2] == n}
-    assert {(x, n - z) for x, y, z in cells} == front
-    assert {(y, n - z) for x, y, z in cells} == right
-    assert {(x, n - y) for x, y, z in cells} == top
-    return cells
 
 
-def facets(cells):
-    """Tile exposed coplanar faces with rectangles to keep the Markdown small."""
-    for axis in range(3):
-        a, b = (axis + 1) % 3, (axis + 2) % 3
-        for sign in (-1, 1):
-            normal = tuple(sign if axis == j else 0 for j in range(3))
-            planes = {}
-            for pos in cells:
-                neighbor = tuple(x + y for x, y in zip(pos, normal))
-                if neighbor not in cells:
-                    plane = pos[axis] + int(sign > 0)
-                    planes.setdefault(plane, set()).add((pos[a], pos[b]))
-            for plane, pixels in sorted(planes.items()):
-                while pixels:
-                    i, j = min(pixels)
-                    w = h = 1
-                    while (i + w, j) in pixels:
-                        w += 1
-                    while all((u, j + h) in pixels for u in range(i, i + w)):
-                        h += 1
-                    for u in range(i, i + w):
-                        for v in range(j, j + h):
-                            pixels.remove((u, v))
-                    corners = []
-                    for u, v in [(0, 0), (w, 0), (w, h), (0, h)]:
-                        p = [0, 0, 0]
-                        p[axis], p[a], p[b] = plane, i + u, j + v
-                        corners.append(p)
-                    if sign < 0:
-                        corners.reverse()
-                    # A flat blue face catches a white highlight just when
-                    # the word comes into focus. Inset the middle of the stroke
-                    # without moving any of its four boundary edges.
-                    if (axis, sign, plane) in {(0, 1, N), (1, -1, 0), (2, 1, N)}:
-                        r = min(w, h) / 2
-                        inset = min(0.68, r * 0.65)
-                        ridge = []
-                        for p in corners:
-                            u = p.copy()
-                            u[a] += r if p[a] == i else -r
-                            u[b] += r if p[b] == j else -r
-                            u[axis] -= inset * sign
-                            ridge.append(u)
-                        for k in range(4):
-                            yield corners[k - 1], corners[k], ridge[k]
-                            if ridge[k] != ridge[k - 1]:
-                                yield corners[k - 1], ridge[k], ridge[k - 1]
-                    else:
-                        for side in (1, 2):
-                            yield corners[0], corners[side], corners[side + 1]
+def poses():
+    yield STOPS[0]
+    for (t0, a0, b0), (t1, a1, b1) in pairwise(STOPS):
+        if (a0, b0) == (a1, b1):
+            yield t1, a1, b1
+            continue
+        for i in range(1, 25):
+            t = i / 24
+            blend = t * t * (3 - 2 * t)
+            yaw = a0 + (a1 - a0) * blend
+            pitch = b0 + (b1 - b0) * blend
+            if b0 == b1 == 0:
+                # A shallow arc exposes the top as the first two faces pass.
+                pitch = 15 * sin(2 * radians(yaw))
+            yield (t0 + (t1 - t0) * t, yaw, pitch)
 
 
-def unit_normal(p, q, r):
-    a, b, c = (v - u for u, v in zip(p, q))
-    x, y, z = (v - u for u, v in zip(p, r))
-    n = (b * z - c * y, c * x - a * z, a * y - b * x)
-    length = hypot(*n)
-    assert length > 0
-    return tuple(v / length for v in n)
-
-
-def stl():
-    lines = ["solid sculpture"]
-    for triangle in facets(voxels()):
-        lines.append(
-            "facet normal {:.5g} {:.5g} {:.5g}".format(*unit_normal(*triangle))
+def keyframes(face):
+    # Precompute 2D transforms so a plain SVG image needs neither scripts nor
+    # a WebGL context. One transform moves the entire pixel pattern.
+    lines = [f"@keyframes {face}{{"]
+    for sec, yaw, pitch in poses():
+        h, v, origin = project(yaw, pitch)[face]
+        values = (*h, *v, *(135 * r for r in origin))
+        coords = ",".join(
+            f"{n:.5f}".rstrip("0").rstrip(".") if abs(n) > 0.000005 else "0"
+            for n in values
         )
-        lines.append("outer loop")
-        lines.extend(
-            "vertex {:g} {:g} {:g}".format(*(2 * i for i in v)) for v in triangle
+        pct = f"{100 * sec / STOPS[-1][0]:.4f}".rstrip("0").rstrip(".")
+        lines.append(f"{pct}%{{transform:matrix({coords})}}")
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def path_data(pixels):
+    # One run per uninterrupted horizontal strip, in 10-unit pixels.
+    result = []
+    for y in range(N):
+        x = 0
+        while x < N:
+            if (x, y) not in pixels:
+                x += 1
+                continue
+            start = x
+            while (x, y) in pixels:
+                x += 1
+            length = 10 * (x - start)
+            result.append(f"M{start * 10 - 135} {y * 10 - 135}h{length}v10h-{length}z")
+    return "".join(result)
+
+
+def render():
+    # Keep a complete first frame when SVG animation is unavailable.
+    css = [".PULL,.YASH{opacity:0}", "@media (prefers-reduced-motion:no-preference){"]
+    for face in FACES:
+        css.append(
+            f".{face}{{opacity:1;animation:{face} {STOPS[-1][0]}s linear infinite}}"
         )
-        lines.extend(["endloop", "endfacet"])
-    return "\n".join(lines + ["endsolid sculpture"])
-
-
-def section():
-    return f"""{START}
-**PUSH / PULL** · Drag to turn the skyline into a chip. Look down from above for a third word.
-
-```stl
-{stl()}
-```
-{END}"""
-
-
-def main():
-    before, _, tail = README.read_text().partition(START)
-    if tail and END not in tail:
-        raise ValueError("Missing end marker")
-    README.write_text(
-        before.rstrip()
-        + "\n\n"
-        + section()
-        + "\n"
-        + tail.partition(END)[2].lstrip("\n")
+        css.append(keyframes(face))
+    css.extend(
+        [
+            ".star{animation:glow 2.8s ease-in-out infinite alternate}",
+            ".cursor{animation:glow 1.1s steps(2) infinite alternate}",
+            "@keyframes glow{from{opacity:1}to{opacity:.42}}",
+            "}",
+        ]
     )
+    out = [
+        """<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" role="img">
+<title>PUSH / PULL · Yash Khambhatta</title>
+<desc>A turquoise skyline turns into a blue processor, then a golden terminal spelling YASH.</desc>
+<defs>
+<pattern id="stars" width="21" height="21" patternUnits="userSpaceOnUse"><circle cx="10.5" cy="10.5" r=".7" fill="#30333c"/></pattern>"""
+    ]
+    for face, color in FACES.items():
+        out.append(f'''<pattern id="p{face}" width="10" height="10" x="-135" y="-135" patternUnits="userSpaceOnUse">
+<rect width="10" height="10" fill="{color}"/>
+<path d="M0 10V0H10" fill="none" stroke="#010306" stroke-opacity=".09" stroke-width=".65"/>
+</pattern>''')
+    out.extend(
+        [
+            "</defs>",
+            "<style>",
+            *css,
+            "</style>",
+            '<rect width="100%" height="100%" rx="9" fill="#020305"/>',
+            '<rect width="100%" height="100%" rx="9" fill="url(#stars)" opacity=".72"/>',
+            '<svg width="100%" height="100%" viewBox="-153 -153 306 306">',
+        ]
+    )
+    for face, color in FACES.items():
+        dots = silhouette(face)
+        accents = []
+        if face == "PUSH":
+            accents = [("star", {(4, 4), (9, 3), (18, 5)})]
+        if face == "YASH":
+            accents = [("cursor", {(x, y) for x in range(13, 22) for y in (12, 13)})]
+        out.append(f'<g class="{face}" fill="url(#p{face})">')
+        for label, pixels in accents:
+            assert pixels <= dots
+            dots -= pixels
+            out.append(f'<path class="{label}" d="{path_data(pixels)}"/>')
+        # Back the tiles with their exact colour to prevent seams at fractional scales.
+        out.append(f'<path fill="{color}" d="{path_data(dots)}"/>')
+        out.append(f'<path d="{path_data(dots)}"/></g>')
+    out.append("</svg></svg>")
+    return "\n".join(out) + "\n"
 
 
 if __name__ == "__main__":
-    main()
+    OUTPUT.write_text(render())
